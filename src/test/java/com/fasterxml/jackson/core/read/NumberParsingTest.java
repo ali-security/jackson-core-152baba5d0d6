@@ -494,8 +494,10 @@ public class NumberParsingTest
                 "-8888392."+BASE_FRACTION,
         }) {
             final String DOC = "[ "+asText+" ]";
-
-            JsonParser p = createParser(mode, DOC);
+            JsonFactory factory = JsonFactory.builder()
+                .streamReadConstraints(StreamReadConstraints.builder().withMaxNumberLength(1000000).build())
+                .build();
+            JsonParser p = createParser(factory, mode, DOC);
             assertToken(JsonToken.START_ARRAY, p.nextToken());
             assertToken(JsonToken.VALUE_NUMBER_FLOAT, p.nextToken());
             final BigDecimal exp = new BigDecimal(asText);
@@ -663,7 +665,9 @@ public class NumberParsingTest
             input.append(1);
         }
         final String DOC = input.toString();
-        JsonFactory f = new JsonFactory();
+        JsonFactory f = JsonFactory.builder()
+                .streamReadConstraints(StreamReadConstraints.builder().withMaxNumberLength(10000).build())
+                .build();
         _testIssue160LongNumbers(f, DOC, false);
         _testIssue160LongNumbers(f, DOC, true);
     }
@@ -671,12 +675,138 @@ public class NumberParsingTest
     private void _testIssue160LongNumbers(JsonFactory f, String doc, boolean useStream) throws Exception
     {
         JsonParser p = useStream
-                ? FACTORY.createParser(doc.getBytes("UTF-8"))
-                        : FACTORY.createParser(doc);
+                ? f.createParser(doc.getBytes("UTF-8"))
+                : f.createParser(doc);
         assertToken(JsonToken.VALUE_NUMBER_INT, p.nextToken());
         BigInteger v = p.getBigIntegerValue();
         assertNull(p.nextToken());
         assertEquals(doc, v.toString());
+    }
+
+    // Overly long numbers must be rejected by default (StreamReadConstraints
+    // max number length) instead of being decoded, to prevent DoS
+    public void testLongNumbersRejectedByDefault() throws Exception
+    {
+        StringBuilder sb = new StringBuilder(5000);
+        for (int i = 0; i < 5000; ++i) {
+            sb.append('7');
+        }
+        final String DIGITS = sb.toString();
+        final String INT_DOC = "[ "+DIGITS+" ]";
+        final String FP_DOC = "[ 0."+DIGITS+" ]";
+        final String STR_DOC = "[ \""+DIGITS+"\" ]";
+
+        for (int mode : ALL_MODES) {
+            // BigInteger from overly long integral number
+            JsonParser p = createParser(mode, INT_DOC);
+            assertToken(JsonToken.START_ARRAY, p.nextToken());
+            assertToken(JsonToken.VALUE_NUMBER_INT, p.nextToken());
+            try {
+                p.getBigIntegerValue();
+                fail("Should not pass: BigInteger from number of length "+DIGITS.length());
+            } catch (Exception e) {
+                _verifyNumberTooLong(e);
+            }
+            p.close();
+
+            // BigDecimal from overly long integral number
+            p = createParser(mode, INT_DOC);
+            assertToken(JsonToken.START_ARRAY, p.nextToken());
+            assertToken(JsonToken.VALUE_NUMBER_INT, p.nextToken());
+            try {
+                p.getDecimalValue();
+                fail("Should not pass: BigDecimal from number of length "+DIGITS.length());
+            } catch (Exception e) {
+                _verifyNumberTooLong(e);
+            }
+            p.close();
+
+            // double from overly long integral number
+            p = createParser(mode, INT_DOC);
+            assertToken(JsonToken.START_ARRAY, p.nextToken());
+            assertToken(JsonToken.VALUE_NUMBER_INT, p.nextToken());
+            try {
+                p.getDoubleValue();
+                fail("Should not pass: double from number of length "+DIGITS.length());
+            } catch (Exception e) {
+                _verifyNumberTooLong(e);
+            }
+            p.close();
+
+            // BigDecimal from overly long floating-point number
+            p = createParser(mode, FP_DOC);
+            assertToken(JsonToken.START_ARRAY, p.nextToken());
+            assertToken(JsonToken.VALUE_NUMBER_FLOAT, p.nextToken());
+            try {
+                p.getDecimalValue();
+                fail("Should not pass: BigDecimal from number of length "+(DIGITS.length()+2));
+            } catch (Exception e) {
+                _verifyNumberTooLong(e);
+            }
+            p.close();
+
+            // double from overly long floating-point number
+            p = createParser(mode, FP_DOC);
+            assertToken(JsonToken.START_ARRAY, p.nextToken());
+            assertToken(JsonToken.VALUE_NUMBER_FLOAT, p.nextToken());
+            try {
+                p.getDoubleValue();
+                fail("Should not pass: double from number of length "+(DIGITS.length()+2));
+            } catch (Exception e) {
+                _verifyNumberTooLong(e);
+            }
+            p.close();
+
+            // double coerced from overly long String value
+            p = createParser(mode, STR_DOC);
+            assertToken(JsonToken.START_ARRAY, p.nextToken());
+            assertToken(JsonToken.VALUE_STRING, p.nextToken());
+            try {
+                p.getValueAsDouble();
+                fail("Should not pass: double from String of length "+DIGITS.length());
+            } catch (Exception e) {
+                _verifyNumberTooLong(e);
+            }
+            p.close();
+        }
+    }
+
+    // Numbers within the default max number length must still be decoded
+    public void testLongNumbersWithinDefaultLimit() throws Exception
+    {
+        StringBuilder sb = new StringBuilder(1000);
+        for (int i = 0; i < 1000; ++i) {
+            sb.append('7');
+        }
+        final String DIGITS = sb.toString();
+        final String DOC = "[ "+DIGITS+" ]";
+
+        for (int mode : ALL_MODES) {
+            JsonParser p = createParser(mode, DOC);
+            assertToken(JsonToken.START_ARRAY, p.nextToken());
+            assertToken(JsonToken.VALUE_NUMBER_INT, p.nextToken());
+            assertEquals(new BigInteger(DIGITS), p.getBigIntegerValue());
+            assertToken(JsonToken.END_ARRAY, p.nextToken());
+            p.close();
+
+            p = createParser(mode, DOC);
+            assertToken(JsonToken.START_ARRAY, p.nextToken());
+            assertToken(JsonToken.VALUE_NUMBER_INT, p.nextToken());
+            assertEquals(new BigDecimal(DIGITS), p.getDecimalValue());
+            assertToken(JsonToken.END_ARRAY, p.nextToken());
+            p.close();
+        }
+    }
+
+    private void _verifyNumberTooLong(Throwable e)
+    {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String msg = t.getMessage();
+            if ((msg != null) && msg.contains("number length exceeds the max number length")) {
+                return;
+            }
+        }
+        fail("Expected failure due to max number length, got: "+e);
     }
 
     // for [jackson-core#181]
